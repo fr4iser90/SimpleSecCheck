@@ -61,4 +61,17 @@ dist/
 # Runtime data directories (mounted as volumes)
 results/
 logs/
-owasp-dependency-check-data/ 
+owasp-dependency-check-data/
+
+# Scanner asset caches (bind-mounted at runtime; often root-owned after
+# template/DB updates — including them breaks `docker compose build` with
+# "permission denied" when the host user cannot read those dirs).
+scanner/plugins/nuclei/data/**
+!scanner/plugins/nuclei/data/.gitkeep
+scanner/plugins/trivy/data/**
+!scanner/plugins/trivy/data/.gitkeep
+scanner/plugins/owasp/data/**
+!scanner/plugins/owasp/data/.gitkeep
+scanner/plugins/anchore/data/**
+!scanner/plugins/anchore/data/.gitkeep
+ 
