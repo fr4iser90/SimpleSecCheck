@@ -4,7 +4,27 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/assets/transparent.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SimpleSecCheck - WebUI</title>
+    <title>SimpleSecCheck — Security Scanning Platform</title>
+    <meta
+      name="description"
+      content="SimpleSecCheck runs Docker-based security scans for Git repositories, containers, and local targets — SAST, SCA, and vulnerability checks via a web UI."
+    />
+    <link rel="canonical" href="__SSC_CANONICAL__/" />
+    <meta name="robots" content="index,follow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="SimpleSecCheck — Security Scanning Platform" />
+    <meta
+      property="og:description"
+      content="Docker-based security scanning for repositories, containers, and local targets. Web UI, API, and queue-backed scans."
+    />
+    <meta property="og:url" content="__SSC_CANONICAL__/" />
+    <meta property="og:site_name" content="SimpleSecCheck" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="SimpleSecCheck — Security Scanning Platform" />
+    <meta
+      name="twitter:description"
+      content="Docker-based security scanning for repositories, containers, and local targets."
+    />
     <script>
       (function () {
         var t = localStorage.getItem('ssc-theme-mode');
@@ -14,7 +34,14 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Static H1 for crawlers; React replaces #root on mount -->
+    <div id="root">
+      <h1>SimpleSecCheck</h1>
+      <p>
+        Security scanning platform for Git repositories, containers, and local
+        targets.
+      </p>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
