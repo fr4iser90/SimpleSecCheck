@@ -333,6 +333,9 @@ class ContainerSpec:
                 "simpleseccheck.scan_type": scan_type,
                 "simpleseccheck.job_type": "scan",
                 "simpleseccheck.scan_profile": environment["SCAN_PROFILE"],
+                # NCC health watcher contract: one-shot job — exit 0 means
+                # "finished", not "stopped problem".
+                "com.ncc.health.oneoff": "true",
             }
         )
         
