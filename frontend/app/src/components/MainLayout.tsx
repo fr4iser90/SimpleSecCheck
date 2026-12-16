@@ -19,6 +19,13 @@ export default function MainLayout({ children }: { children: ReactNode }) {
         <div className="app-shell__content shell-content">
           <div className={`app-shell__page${wide ? ' app-shell__page--wide' : ''}`}>{children}</div>
         </div>
+        <p className="app-mobile-nvd-notice">
+          This product uses the{' '}
+          <a href="https://nvd.nist.gov/" target="_blank" rel="noopener noreferrer">
+            NVD API
+          </a>{' '}
+          but is not endorsed or certified by the NVD.
+        </p>
       </div>
     </div>
   )
