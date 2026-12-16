@@ -12,6 +12,12 @@ interface UpdateStatus {
   exit_code?: number | null
   scanner?: string | null
   asset_id?: string | null
+  queue_active?: boolean | null
+  queue_current?: number | null
+  queue_total?: number | null
+  queue_succeeded?: number | null
+  queue_failed?: number | null
+  queue_summary?: string | null
 }
 
 interface ScannerAssetItem {
@@ -40,9 +46,6 @@ interface ScannerAssetItem {
 function assetKey(scanner: string, assetId: string) {
   return `${scanner}:${assetId}`
 }
-
-/** Ceiling for waiting on the previous job; OWASP's NVD sync may run an hour. */
-const MAX_QUEUE_WAIT_SECONDS = 7500
 
 /** FastAPI `detail` may be string, list of validation errors, or object. */
 function formatApiDetail(body: unknown, fallback: string, status?: number): string {
@@ -125,6 +128,7 @@ export default function ScannerDataUpdate() {
     if (!isAdmin) return
     let pollInterval: number | null = null
     let runningPollCount = 0
+    let wasQueueActive = false
 
     const fetchStatus = async () => {
       try {
@@ -135,6 +139,7 @@ export default function ScannerDataUpdate() {
         }
         const data = await response.json()
         setStatus(data)
+        const queueActive = Boolean(data.queue_active)
         if (data.status === 'running') {
           setLocalBusy(true)
           // Cache ages only change when a job finishes, so refresh the asset
@@ -144,7 +149,9 @@ export default function ScannerDataUpdate() {
             void refreshAssets()
           }
         } else if (data.status === 'done' || data.status === 'error' || data.status === 'idle') {
-          setLocalBusy(false)
+          // Between queue jobs the status briefly reads done/error while the next
+          // job starts — stay busy until the whole queue is over.
+          if (!queueActive) setLocalBusy(false)
           if (data.status === 'done' || data.status === 'error') {
             void refreshAssets()
           }
@@ -153,6 +160,21 @@ export default function ScannerDataUpdate() {
             console.warn('[ScannerDataUpdate] Update job error:', data.error_message)
           }
         }
+        if (queueActive && !wasQueueActive) {
+          runningPollCount = 0
+        }
+        if (!queueActive && wasQueueActive) {
+          // The server-side queue just finished — possibly while this tab was away.
+          const failed = data.queue_failed ?? 0
+          const message = data.queue_summary || `Queue finished (${failed} failed)`
+          if (failed > 0) {
+            toast.error(`Update queue finished with failures — ${message}`)
+          } else {
+            toast.success(message)
+          }
+          void refreshAssets()
+        }
+        wasQueueActive = queueActive
       } catch (err) {
         console.error('[ScannerDataUpdate] Error fetching status:', err)
       }
@@ -173,7 +195,7 @@ export default function ScannerDataUpdate() {
     [assets],
   )
 
-  const busy = localBusy || status.status === 'running'
+  const busy = localBusy || status.status === 'running' || Boolean(status.queue_active)
 
   const handleUpdateOne = async (scannerName: string, assetId: string) => {
     if (busy) return
@@ -221,7 +243,8 @@ export default function ScannerDataUpdate() {
 
   const handleUpdateAll = async () => {
     if (busy || updatableAssets.length === 0) return
-    // Sequential: one global lock; backend rejects parallel updates with 409.
+    // The backend runs the sequential queue as its own task — it keeps going even
+    // if this tab is closed. Polling below tracks progress and locks the buttons.
     setLocalBusy(true)
     setStatus(prev => ({
       ...prev,
@@ -230,68 +253,44 @@ export default function ScannerDataUpdate() {
       finished_at: null,
       error_message: null,
     }))
-    toast.success(`Starting updates for ${updatableAssets.length} asset(s) one-by-one…`)
-
-    let successCount = 0
-    let failCount = 0
-    for (const item of updatableAssets) {
-      try {
-        // Wait until previous job is no longer running
-        for (let i = 0; i < MAX_QUEUE_WAIT_SECONDS; i++) {
-          const st = await fetch(resolveApiUrl('/api/scanners/assets/update/status'))
-          if (st.ok) {
-            const data = await st.json()
-            setStatus(data)
-            if (data.status !== 'running') break
-          }
-          await new Promise(r => setTimeout(r, 1000))
-        }
-        const response = await fetch(
-          resolveApiUrl(`/api/scanners/${item.scanner}/assets/${item.asset.id}/update`),
-          { method: 'POST' },
-        )
-        if (!response.ok) {
-          const error = await response.json().catch(() => ({}))
-          const detail = formatApiDetail(error, 'Unknown error', response.status)
-          console.error(`[ScannerDataUpdate] Failed to update ${item.scanner}/${item.asset.id}:`, detail)
-          toast.error(`${item.scanner}/${item.asset.id}: ${detail}`)
-          failCount++
-          continue
-        }
-        successCount++
-        const data = await response.json()
-        setStatus(data)
-      } catch {
-        failCount++
+    try {
+      const response = await fetch(resolveApiUrl('/api/scanners/assets/update-all'), {
+        method: 'POST',
+      })
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}))
+        const detail = formatApiDetail(error, 'Unknown error', response.status)
+        toast.error(`Failed to start update queue: ${detail}`)
+        setLocalBusy(false)
+        setStatus(prev => ({
+          ...prev,
+          status: 'error',
+          finished_at: new Date().toISOString(),
+          error_message: detail,
+        }))
+        return
       }
+      const data = await response.json()
+      setStatus(data)
+      toast.success(
+        `Update queue started for ${updatableAssets.length} asset(s) — it keeps running even if you close this page`,
+      )
+    } catch {
+      console.error('[ScannerDataUpdate] Error starting update queue')
+      toast.error('Failed to start update queue. Check console for details.')
+      setLocalBusy(false)
+      setStatus(prev => ({
+        ...prev,
+        status: 'error',
+        finished_at: new Date().toISOString(),
+        error_message: 'Request failed',
+      }))
     }
-
-    // Wait for last job
-    for (let i = 0; i < MAX_QUEUE_WAIT_SECONDS; i++) {
-      const st = await fetch(resolveApiUrl('/api/scanners/assets/update/status'))
-      if (st.ok) {
-        const data = await st.json()
-        setStatus(data)
-        if (data.status !== 'running') {
-          setLocalBusy(false)
-          break
-        }
-      }
-      await new Promise(r => setTimeout(r, 1000))
-    }
-
-    if (failCount === 0) {
-      toast.success(`Finished queueing ${successCount} asset update(s).`)
-    } else {
-      toast.error(`Started ${successCount}, ${failCount} failed. Check status panel.`)
-    }
-    void refreshAssets()
   }
 
   const getStatusColor = () => {
+    if (status.status === 'running' || status.queue_active) return '#007bff'
     switch (status.status) {
-      case 'running':
-        return '#007bff'
       case 'done':
         return '#28a745'
       case 'error':
@@ -302,9 +301,10 @@ export default function ScannerDataUpdate() {
   }
 
   const getStatusText = () => {
+    if (status.status === 'running' || status.queue_active) {
+      return '🔄 Updating… (all buttons locked)'
+    }
     switch (status.status) {
-      case 'running':
-        return '🔄 Updating… (all buttons locked)'
       case 'done':
         return '✅ Last job completed'
       case 'error':
@@ -393,6 +393,14 @@ export default function ScannerDataUpdate() {
                 {[status.scanner, status.asset_id].filter(Boolean).join(' / ')}
               </span>
             </span>
+          )}
+          {status.queue_active && (status.queue_total ?? 0) > 0 && (
+            <span style={{ fontSize: '0.85rem', opacity: 0.9, fontWeight: 600 }}>
+              Queue {status.queue_current ?? 0}/{status.queue_total}
+            </span>
+          )}
+          {!status.queue_active && status.queue_summary && (
+            <span style={{ fontSize: '0.85rem', opacity: 0.7 }}>{status.queue_summary}</span>
           )}
           {status.started_at && (
             <span style={{ fontSize: '0.85rem', opacity: 0.7 }}>

@@ -5,8 +5,9 @@ Dynamic scanner discovery and configuration endpoints.
 Backend calls Worker API, which calls Scanner container with --list.
 Scanners are stored in database for faster access.
 """
+import asyncio
 import os
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -73,6 +74,12 @@ class UpdateStatusResponse(BaseModel):
     exit_code: Optional[int] = None
     scanner: Optional[str] = None
     asset_id: Optional[str] = None
+    queue_active: Optional[bool] = None
+    queue_current: Optional[int] = None
+    queue_total: Optional[int] = None
+    queue_succeeded: Optional[int] = None
+    queue_failed: Optional[int] = None
+    queue_summary: Optional[str] = None
 
 
 class FrontendConfigResponse(BaseModel):
@@ -306,6 +313,12 @@ async def get_update_status():
         exit_code=data.get("exit_code"),
         scanner=data.get("scanner"),
         asset_id=data.get("asset_id"),
+        queue_active=data.get("queue_active"),
+        queue_current=data.get("queue_current"),
+        queue_total=data.get("queue_total"),
+        queue_succeeded=data.get("queue_succeeded"),
+        queue_failed=data.get("queue_failed"),
+        queue_summary=data.get("queue_summary"),
     )
 
 
@@ -326,6 +339,43 @@ async def _worker_has_active_asset_update(worker_url: str) -> bool:
     except (httpx.RequestError, ValueError):
         logger.warning("Worker active-asset-update probe unavailable")
         return True
+
+
+# In-process handle of the server-side update-all queue. The task itself is the
+# source of truth for liveness: after a backend restart it is gone, and lingering
+# Redis queue flags are cleared when the next request comes in.
+_update_all_task: Optional[asyncio.Task] = None
+
+
+async def _execute_asset_update(
+    worker_url: str,
+    scanner_name: str,
+    asset_id: str,
+    job_timeout: float,
+) -> Tuple[bool, Optional[int], Optional[str]]:
+    """
+    POST the worker's asset-update endpoint and interpret its response.
+
+    The worker call blocks until the one-off job container finishes, which is what
+    lets the update-all queue run jobs strictly one after another.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=job_timeout) as client:
+            resp = await client.post(
+                f"{worker_url}/api/scanners/assets/{scanner_name}/{asset_id}/update"
+            )
+        if resp.status_code >= 400:
+            detail = None
+            try:
+                detail = resp.json().get("detail")
+            except Exception:
+                detail = resp.text
+            return False, resp.status_code, str(detail or "Worker update failed")
+        body = resp.json()
+        return bool(body.get("ok")), body.get("exit_code"), body.get("error_message")
+    except Exception as e:
+        logger.error("Asset update background job failed: %s", e, exc_info=True)
+        return False, 1, str(e)
 
 
 @router.post("/{scanner_name}/assets/{asset_id}/update", response_model=UpdateStatusResponse)
@@ -351,7 +401,12 @@ async def start_asset_update(
         mark_asset_update_finished,
         mark_asset_update_running,
     )
-    import asyncio
+
+    if _update_all_task is not None and not _update_all_task.done():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A server-side update queue is already running",
+        )
 
     worker_url = os.getenv("WORKER_API_URL", "http://worker:8081")
 
@@ -428,42 +483,16 @@ async def start_asset_update(
     running = await mark_asset_update_running(scanner=scanner_name, asset_id=asset_id)
 
     async def _run_update_job() -> None:
-        try:
-            async with httpx.AsyncClient(timeout=job_timeout) as client:
-                resp = await client.post(
-                    f"{worker_url}/api/scanners/assets/{scanner_name}/{asset_id}/update"
-                )
-            if resp.status_code >= 400:
-                detail = None
-                try:
-                    detail = resp.json().get("detail")
-                except Exception:
-                    detail = resp.text
-                await mark_asset_update_finished(
-                    ok=False,
-                    exit_code=resp.status_code,
-                    error_message=str(detail or "Worker update failed"),
-                    scanner=scanner_name,
-                    asset_id=asset_id,
-                )
-                return
-            body = resp.json()
-            await mark_asset_update_finished(
-                ok=bool(body.get("ok")),
-                exit_code=body.get("exit_code"),
-                error_message=body.get("error_message"),
-                scanner=scanner_name,
-                asset_id=asset_id,
-            )
-        except Exception as e:
-            logger.error("Asset update background job failed: %s", e, exc_info=True)
-            await mark_asset_update_finished(
-                ok=False,
-                exit_code=1,
-                error_message=str(e),
-                scanner=scanner_name,
-                asset_id=asset_id,
-            )
+        ok, exit_code, error_message = await _execute_asset_update(
+            worker_url, scanner_name, asset_id, job_timeout
+        )
+        await mark_asset_update_finished(
+            ok=ok,
+            exit_code=exit_code,
+            error_message=error_message,
+            scanner=scanner_name,
+            asset_id=asset_id,
+        )
 
     asyncio.create_task(_run_update_job())
 
@@ -476,6 +505,157 @@ async def start_asset_update(
         scanner=scanner_name,
         asset_id=asset_id,
     )
+
+
+@router.post("/assets/update-all", response_model=UpdateStatusResponse)
+async def start_asset_update_all(
+    actor_context: ActorContext = Depends(get_actor_context),
+):
+    """
+    Start the server-side update queue for all updatable scanner assets. Admin only.
+
+    The queue runs sequentially inside a backend task (same worker endpoint and
+    per-asset timeouts as single-asset updates), so it survives a closed browser tab.
+    """
+    if actor_context.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators may trigger scanner asset updates",
+        )
+
+    from application.helpers.asset_update_status import (
+        get_asset_update_status,
+        mark_asset_update_finished,
+        mark_queue_state,
+    )
+    from application.helpers.asset_update_queue import select_updatable_assets
+
+    global _update_all_task
+    if _update_all_task is not None and not _update_all_task.done():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A server-side update queue is already running",
+        )
+
+    worker_url = os.getenv("WORKER_API_URL", "http://worker:8081")
+
+    current = await get_asset_update_status()
+    if current.get("queue_active"):
+        # The task registry is authoritative: no in-process queue, so a lingering
+        # flag is from a previous process (restart/crash). Clear it and continue.
+        logger.warning("Clearing stale queue_active flag (no in-process queue task)")
+        await mark_queue_state(queue_active=False, queue_summary="Stale queue state cleared")
+
+    if current.get("status") == "running":
+        if await _worker_has_active_asset_update(worker_url):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"An asset update is already running "
+                    f"({current.get('scanner')}/{current.get('asset_id')})"
+                ),
+            )
+        logger.warning(
+            "Asset update status said 'running' for %s/%s but no job container exists — clearing",
+            current.get("scanner"),
+            current.get("asset_id"),
+        )
+        await mark_asset_update_finished(
+            ok=False,
+            exit_code=None,
+            error_message="Stale 'running' status cleared: no update job was active",
+            scanner=current.get("scanner"),
+            asset_id=current.get("asset_id"),
+        )
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(f"{worker_url}/api/scanners/assets")
+            if response.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Worker API not available",
+                )
+            worker_data = response.json()
+    except httpx.RequestError as e:
+        logger.error(f"Failed to connect to worker API: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Worker API not available",
+        )
+
+    queue_items = select_updatable_assets(worker_data.get("assets", []))
+    if not queue_items:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No updatable scanner assets found",
+        )
+
+    await mark_queue_state(
+        queue_active=True,
+        queue_current=0,
+        queue_total=len(queue_items),
+        queue_succeeded=0,
+        queue_failed=0,
+        queue_summary=None,
+    )
+
+    _update_all_task = asyncio.create_task(_run_update_all_queue(worker_url, queue_items))
+
+    return UpdateStatusResponse(
+        status="running",
+        queue_active=True,
+        queue_current=0,
+        queue_total=len(queue_items),
+    )
+
+
+async def _run_update_all_queue(
+    worker_url: str,
+    items: List[Tuple[str, str, int]],
+) -> None:
+    """Run asset updates one after another; a failing job does not abort the queue."""
+    global _update_all_task
+    succeeded = 0
+    failed = 0
+
+    from application.helpers.asset_update_status import (
+        mark_asset_update_finished,
+        mark_asset_update_running,
+        mark_queue_state,
+    )
+
+    try:
+        for idx, (scanner_name, asset_id, asset_timeout) in enumerate(items, start=1):
+            await mark_queue_state(queue_current=idx)
+            await mark_asset_update_running(scanner=scanner_name, asset_id=asset_id)
+            job_timeout = float(max(120, min(7200, asset_timeout)) + 300)
+            ok, exit_code, error_message = await _execute_asset_update(
+                worker_url, scanner_name, asset_id, job_timeout
+            )
+            await mark_asset_update_finished(
+                ok=ok,
+                exit_code=exit_code,
+                error_message=error_message,
+                scanner=scanner_name,
+                asset_id=asset_id,
+            )
+            if ok:
+                succeeded += 1
+            else:
+                failed += 1
+            await mark_queue_state(queue_succeeded=succeeded, queue_failed=failed)
+    except Exception as e:
+        logger.error("Update-all queue aborted: %s", e, exc_info=True)
+    finally:
+        await mark_queue_state(
+            queue_active=False,
+            queue_summary=(
+                f"Queue finished: {succeeded} succeeded, {failed} failed of {len(items)}"
+            ),
+        )
+        _update_all_task = None
+
 
 def _default_scan_defaults_for_config() -> Dict[str, Any]:
     out = dict(default_scan_defaults())

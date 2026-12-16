@@ -28,6 +28,12 @@ def _default_idle() -> Dict[str, Any]:
         "exit_code": None,
         "scanner": None,
         "asset_id": None,
+        "queue_active": False,
+        "queue_current": 0,
+        "queue_total": 0,
+        "queue_succeeded": 0,
+        "queue_failed": 0,
+        "queue_summary": None,
     }
 
 
@@ -44,7 +50,7 @@ async def get_asset_update_status() -> Dict[str, Any]:
         if not isinstance(data, dict):
             return _default_idle()
         out = _default_idle()
-        out.update({k: data.get(k) for k in out.keys()})
+        out.update({k: v for k, v in data.items() if k in out})
         return out
     except Exception as e:
         logger.warning("Could not read asset update status: %s", e)
@@ -64,6 +70,14 @@ async def set_asset_update_status(payload: Dict[str, Any], *, ttl_seconds: int =
         logger.warning("Could not write asset update status: %s", e)
 
 
+async def _merge_status(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge into the stored record so queue counters survive job transitions."""
+    current = await get_asset_update_status()
+    current.update(payload)
+    await set_asset_update_status(current)
+    return current
+
+
 async def mark_asset_update_running(*, scanner: str, asset_id: str) -> Dict[str, Any]:
     payload = {
         "status": "running",
@@ -74,8 +88,7 @@ async def mark_asset_update_running(*, scanner: str, asset_id: str) -> Dict[str,
         "scanner": scanner,
         "asset_id": asset_id,
     }
-    await set_asset_update_status(payload)
-    return payload
+    return await _merge_status(payload)
 
 
 async def mark_asset_update_finished(
@@ -96,5 +109,9 @@ async def mark_asset_update_finished(
         "scanner": scanner or current.get("scanner"),
         "asset_id": asset_id or current.get("asset_id"),
     }
-    await set_asset_update_status(payload)
-    return payload
+    return await _merge_status(payload)
+
+
+async def mark_queue_state(**fields: Any) -> Dict[str, Any]:
+    """Update server-side update-all queue progress fields (merges, keeps job keys)."""
+    return await _merge_status(fields)
