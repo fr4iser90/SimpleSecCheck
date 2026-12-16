@@ -34,6 +34,7 @@ from scanner.core.worker_result_collection import (
     DEFAULT_WORKER_RESULT_COLLECTION,
     merge_worker_result_collection,
 )
+from shared.asset_freshness import get_asset_last_updated
 
 # Git clone subprocess limit — only used in _run_git_clone (change value here only).
 _GIT_CLONE_STEP_TIMEOUT_SECONDS = 20
@@ -1050,66 +1051,6 @@ class ScanOrchestrator:
             return False
 
 
-def _get_asset_last_updated(container_path: str) -> Optional[Dict[str, Any]]:
-    """
-    Get last updated timestamp for an asset by checking filesystem.
-    
-    Returns dict with updated_at (ISO string), age_seconds, and age_human,
-    or None if asset path doesn't exist or can't be read.
-    """
-    from datetime import datetime
-    
-    try:
-        asset_path = Path(container_path)
-        if not asset_path.exists():
-            return None
-        
-        # Get mtime of directory or newest file in directory
-        if asset_path.is_file():
-            mtime = asset_path.stat().st_mtime
-        elif asset_path.is_dir():
-            # Find newest file in directory (recursive)
-            newest_mtime = 0
-            try:
-                for file_path in asset_path.rglob("*"):
-                    if file_path.is_file():
-                        file_mtime = file_path.stat().st_mtime
-                        if file_mtime > newest_mtime:
-                            newest_mtime = file_mtime
-                mtime = newest_mtime if newest_mtime > 0 else asset_path.stat().st_mtime
-            except (PermissionError, OSError) as e:
-                raise ValueError(f"Cannot read asset files in {asset_path}: {e}")
-        else:
-            return None
-        
-        # Calculate age
-        updated_at = datetime.fromtimestamp(mtime)
-        now = datetime.now()
-        age_delta = now - updated_at
-        age_seconds = int(age_delta.total_seconds())
-        
-        # Format human-readable age
-        if age_seconds < 60:
-            age_human = f"{age_seconds}s ago"
-        elif age_seconds < 3600:
-            age_human = f"{age_seconds // 60}m ago"
-        elif age_seconds < 86400:
-            age_human = f"{age_seconds // 3600}h ago"
-        elif age_seconds < 604800:
-            age_human = f"{age_seconds // 86400}d ago"
-        else:
-            age_human = f"{age_seconds // 604800}w ago"
-        
-        return {
-            "updated_at": updated_at.isoformat(),
-            "age_seconds": age_seconds,
-            "age_human": age_human
-        }
-    except Exception:
-        # If anything fails, return None (asset not found or can't be read)
-        return None
-
-
 async def list_scanners():
     """List all available scanners and write directly to database."""
     import json
@@ -1244,7 +1185,7 @@ async def list_scanners():
                         asset_dict["update"] = None
                     
                     # Calculate last_updated from filesystem
-                    last_updated = _get_asset_last_updated(asset.mount.container_path)
+                    last_updated = get_asset_last_updated(asset.mount.container_path)
                     asset_dict["last_updated"] = last_updated
                     
                     assets.append(asset_dict)

@@ -17,6 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 import docker.errors
 
+from shared.asset_freshness import get_asset_last_updated
 from worker.infrastructure.docker_adapter import DockerAdapter
 from worker.infrastructure.logging_config import get_logger
 from worker.infrastructure.database_adapter import PostgreSQLAdapter
@@ -38,6 +39,10 @@ CACHE_TTL_SECONDS = int(os.getenv("SCANNER_CACHE_TTL_SECONDS", "3600"))  # 1 hou
 ASSET_UPDATE_PREFIX = "asset-update"
 CONTAINER_PATH_PLACEHOLDER = "{container_path}"
 ASSET_UPDATE_DEFAULT_TIMEOUT_SECONDS = 1800
+
+# docker-compose mounts the repo read-only here (.:/project:ro); the asset host
+# tree is readable through it even when the host-side path is not.
+PROJECT_MOUNT_PATH = os.environ.get("PROJECT_MOUNT_PATH", "/project")
 
 
 def _asset_update_timeout(update: Dict[str, Any]) -> int:
@@ -575,6 +580,15 @@ async def get_scanner_assets() -> Dict[str, List[Dict[str, Any]]]:
                 # Extract last_updated from asset dict if present (copy to avoid mutating original)
                 asset_copy = asset.copy()
                 last_updated = asset_copy.pop("last_updated", None)
+                # Stored last_updated is a registration-time snapshot; asset update
+                # jobs rewrite the files without re-registering, so prefer live age.
+                host_subpath = (asset_copy.get("mount") or {}).get("host_subpath")
+                if host_subpath:
+                    live = get_asset_last_updated(
+                        os.path.join(PROJECT_MOUNT_PATH, str(host_subpath))
+                    )
+                    if live:
+                        last_updated = live
                 assets_list.append({
                     "scanner": scanner_name,
                     "asset": asset_copy,
