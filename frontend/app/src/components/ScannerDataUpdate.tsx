@@ -10,6 +10,8 @@ interface UpdateStatus {
   finished_at: string | null
   error_message?: string | null
   exit_code?: number | null
+  scanner?: string | null
+  asset_id?: string | null
 }
 
 interface ScannerAssetItem {
@@ -122,6 +124,7 @@ export default function ScannerDataUpdate() {
   useEffect(() => {
     if (!isAdmin) return
     let pollInterval: number | null = null
+    let runningPollCount = 0
 
     const fetchStatus = async () => {
       try {
@@ -134,6 +137,12 @@ export default function ScannerDataUpdate() {
         setStatus(data)
         if (data.status === 'running') {
           setLocalBusy(true)
+          // Cache ages only change when a job finishes, so refresh the asset
+          // list periodically while the queue runs instead of only at the end.
+          runningPollCount += 1
+          if (runningPollCount % 10 === 0) {
+            void refreshAssets()
+          }
         } else if (data.status === 'done' || data.status === 'error' || data.status === 'idle') {
           setLocalBusy(false)
           if (data.status === 'done' || data.status === 'error') {
@@ -377,6 +386,14 @@ export default function ScannerDataUpdate() {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           <span style={{ color: getStatusColor(), fontWeight: 'bold' }}>{getStatusText()}</span>
+          {(status.scanner || status.asset_id) && (
+            <span style={{ fontSize: '0.85rem', opacity: 0.85 }}>
+              {status.status === 'running' ? 'Running:' : 'Last job:'}{' '}
+              <span style={{ fontFamily: 'ui-monospace, monospace' }}>
+                {[status.scanner, status.asset_id].filter(Boolean).join(' / ')}
+              </span>
+            </span>
+          )}
           {status.started_at && (
             <span style={{ fontSize: '0.85rem', opacity: 0.7 }}>
               Started: {new Date(status.started_at).toLocaleString()}

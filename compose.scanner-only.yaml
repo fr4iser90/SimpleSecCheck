@@ -15,6 +15,14 @@ services:
   # ---------------------------------------------------------------------------
 
   scanner:
+    build:
+      context: .
+      dockerfile: ./scanner/Dockerfile
+      # Host DNS during build — bridge DNS on this host fails to resolve archive.ubuntu.com
+      # (install_assets apt/wget would hang with Temporary failure resolving …)
+      network: host
+      args:
+        VERSION: 2.0.0
     image: simpleseccheck/scanner:latest
 
     volumes:

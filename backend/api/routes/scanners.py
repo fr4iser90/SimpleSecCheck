@@ -71,6 +71,8 @@ class UpdateStatusResponse(BaseModel):
     finished_at: Optional[str] = None
     error_message: Optional[str] = None
     exit_code: Optional[int] = None
+    scanner: Optional[str] = None
+    asset_id: Optional[str] = None
 
 
 class FrontendConfigResponse(BaseModel):
@@ -302,6 +304,8 @@ async def get_update_status():
         finished_at=data.get("finished_at"),
         error_message=data.get("error_message"),
         exit_code=data.get("exit_code"),
+        scanner=data.get("scanner"),
+        asset_id=data.get("asset_id"),
     )
 
 
@@ -469,6 +473,8 @@ async def start_asset_update(
         finished_at=None,
         error_message=None,
         exit_code=None,
+        scanner=scanner_name,
+        asset_id=asset_id,
     )
 
 def _default_scan_defaults_for_config() -> Dict[str, Any]:
