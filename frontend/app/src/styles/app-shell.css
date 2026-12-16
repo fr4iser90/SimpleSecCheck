@@ -216,6 +216,11 @@
   opacity: 0.5;
 }
 
+.app-shell__sidebar-footer-nvd {
+  margin: 0.5rem 0 0;
+  opacity: 0.8;
+}
+
 .app-shell__main {
   flex: 1;
   min-width: 0;

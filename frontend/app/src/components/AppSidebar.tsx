@@ -150,6 +150,13 @@ export default function AppSidebar() {
           <a href={GITHUB_REPO} target="_blank" rel="noopener noreferrer">GitHub</a>
           <LegalFooterLinks legal={legal} />
         </div>
+        <p className="app-shell__sidebar-footer-nvd">
+          This product uses the{' '}
+          <a href="https://nvd.nist.gov/" target="_blank" rel="noopener noreferrer">
+            NVD API
+          </a>{' '}
+          but is not endorsed or certified by the NVD.
+        </p>
       </div>
     </aside>
   )
