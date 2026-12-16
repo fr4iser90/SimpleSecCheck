@@ -50,6 +50,9 @@ assets:
   update:
     enabled: true
     # NVD throttles unauthenticated syncs to the point of a 30-90 min run.
+    # dependency-check 12.x ignores NVD_API_KEY in the environment, so the key
+    # is passed via --nvdApiKey ({env:...} is rendered by the worker from
+    # env_from_host — measured 2026-12-16, DC still warned with the var set).
     env_from_host:
     - NVD_API_KEY
     timeout_seconds: 3600
@@ -58,6 +61,8 @@ assets:
     - --updateonly
     - --data
     - '{container_path}'
+    - --nvdApiKey
+    - '{env:NVD_API_KEY}'
 scan_profiles:
   quick:
     timeout: 180

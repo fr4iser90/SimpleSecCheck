@@ -38,6 +38,9 @@ CACHE_TTL_SECONDS = int(os.getenv("SCANNER_CACHE_TTL_SECONDS", "3600"))  # 1 hou
 
 ASSET_UPDATE_PREFIX = "asset-update"
 CONTAINER_PATH_PLACEHOLDER = "{container_path}"
+# {env:NAME} in update commands pulls from the rendered job environment (see
+# _render_asset_update_command).
+_ENV_PLACEHOLDER_RE = re.compile(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
 ASSET_UPDATE_DEFAULT_TIMEOUT_SECONDS = 1800
 
 # docker-compose mounts the repo read-only here (.:/project:ro); the asset host
@@ -54,12 +57,36 @@ def _asset_update_timeout(update: Dict[str, Any]) -> int:
     return max(60, min(7200, seconds))
 
 
-def _render_asset_update_command(command: List[Any], *, container_path: str) -> List[str]:
-    """Manifest commands carry {container_path}; the bind target is only known per job."""
-    return [
-        str(arg).replace(CONTAINER_PATH_PLACEHOLDER, str(container_path))
-        for arg in command
-    ]
+def _render_asset_update_command(
+    command: List[Any],
+    *,
+    container_path: str,
+    env_context: Optional[Dict[str, str]] = None,
+) -> List[str]:
+    """
+    Manifest commands carry {container_path} and {env:NAME} placeholders.
+
+    {env:NAME} pulls from the job container's rendered environment (manifest
+    `env` plus `env_from_host`). A missing value fails loudly instead of
+    silently running the tool unauthenticated — dependency-check 12.x ignores
+    NVD_API_KEY in the environment and needs --nvdApiKey on the command line.
+    """
+    context = env_context or {}
+    missing: List[str] = []
+    rendered: List[str] = []
+    for arg in command:
+        text = str(arg).replace(CONTAINER_PATH_PLACEHOLDER, str(container_path))
+        for match in _ENV_PLACEHOLDER_RE.finditer(text):
+            name = match.group(1)
+            if not context.get(name):
+                missing.append(name)
+        rendered.append(_ENV_PLACEHOLDER_RE.sub(lambda m: str(context.get(m.group(1), "")), text))
+    if missing:
+        raise ValueError(
+            "Update command requires environment variable(s) not set on the worker: "
+            + ", ".join(dict.fromkeys(missing))
+        )
+    return rendered
 
 
 def _render_asset_update_env(
@@ -690,9 +717,16 @@ async def run_scanner_asset_update(scanner_name: str, asset_id: str) -> Dict[str
     raw_command = update.get("command")
     if not isinstance(raw_command, list) or not raw_command:
         raise HTTPException(status_code=400, detail="Invalid update command")
-    command = _render_asset_update_command(raw_command, container_path=container_path)
-    if any(CONTAINER_PATH_PLACEHOLDER in arg for arg in command):
-        raise HTTPException(status_code=400, detail="Unresolved {container_path} in update command")
+    try:
+        command = _render_asset_update_command(
+            raw_command, container_path=container_path, env_context=environment
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    if any(CONTAINER_PATH_PLACEHOLDER in arg for arg in command) or any(
+        _ENV_PLACEHOLDER_RE.search(arg) for arg in command
+    ):
+        raise HTTPException(status_code=400, detail="Unresolved placeholders in update command")
 
     wait_timeout = _asset_update_timeout(update)
     scanner_image = os.environ.get("SCANNER_IMAGE", "simpleseccheck-scanner:latest")

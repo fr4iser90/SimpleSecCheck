@@ -6,10 +6,11 @@
 fail-on-severity: high  # Only fail on high severity
 
 # Vulnerability database update settings
-# Update vulnerability database on first run
+# DB location comes from GRYPE_DB_CACHE_DIR (manifest env), not from config.
+# The old toolbox-data update-url listing froze at schema v1 (2024-11-21) and is
+# incompatible with grype 0.12x (needs schema v6) — measured 2026-12-16: it made
+# `grype db update` a silent no-op ("No vulnerability database update available").
 db:
-  update-url: https://toolbox-data.anchore.io/grype/databases/listing.json
-  cache-dir: /app/scanner/plugins/anchore/data
   auto-update: true
 
 # Output configuration

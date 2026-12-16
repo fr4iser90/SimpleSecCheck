@@ -25,6 +25,35 @@ def test_command_placeholder_replaced_with_mount_path():
     assert not any("{container_path}" in arg for arg in rendered)
 
 
+def test_command_env_placeholder_replaced_from_env_context():
+    from worker.api.scanner_api import _render_asset_update_command
+
+    rendered = _render_asset_update_command(
+        ["dependency-check", "--updateonly", "--nvdApiKey", "{env:NVD_API_KEY}"],
+        container_path=_MOUNT,
+        env_context={"NVD_API_KEY": "nvd-test-key"},
+    )
+
+    assert rendered == ["dependency-check", "--updateonly", "--nvdApiKey", "nvd-test-key"]
+
+
+def test_command_env_placeholder_missing_raises_instead_of_running_keyless():
+    from worker.api.scanner_api import _render_asset_update_command
+
+    with pytest.raises(ValueError, match="NVD_API_KEY"):
+        _render_asset_update_command(
+            ["dependency-check", "--updateonly", "--nvdApiKey", "{env:NVD_API_KEY}"],
+            container_path=_MOUNT,
+            env_context={},
+        )
+
+    with pytest.raises(ValueError, match="NVD_API_KEY"):
+        _render_asset_update_command(
+            ["dependency-check", "--updateonly", "--nvdApiKey", "{env:NVD_API_KEY}"],
+            container_path=_MOUNT,
+        )
+
+
 def test_env_placeholder_replaced_and_declared_host_env_copied():
     from worker.api.scanner_api import _render_asset_update_env
 
@@ -76,6 +105,20 @@ def test_owasp_manifest_declares_nvd_passthrough_and_longer_timeout():
     assert asset.update.timeout_seconds == 3600
     assert "NVD_API_KEY" in (asset.update.env_from_host or [])
     assert "{container_path}" in asset.update.command
+    # dependency-check 12.x ignores NVD_API_KEY in env — the flag must carry the key
+    assert "--nvdApiKey" in asset.update.command
+    assert "{env:NVD_API_KEY}" in asset.update.command
+
+
+def test_anchore_manifest_targets_db_cache_dir_at_its_mount():
+    from scanner.core.scanner_assets.manager import ScannerAssetsManager
+
+    asset = ScannerAssetsManager(_REPO / "scanner" / "plugins").get_asset("anchore", "data")
+
+    assert asset is not None and asset.update is not None
+    # grype would otherwise write its DB to the ephemeral HOME (/tmp/scanner)
+    assert asset.update.env == {"GRYPE_DB_CACHE_DIR": "{container_path}"}
+    assert asset.mount.container_path == "/app/scanner/plugins/anchore/data"
 
 
 def test_trivy_manifest_targets_cache_dir_at_its_mount():

@@ -37,6 +37,11 @@ assets:
     container_path: /app/scanner/plugins/anchore/data
   update:
     enabled: true
+    # grype defaults to ~/.cache (ephemeral, HOME=/tmp/scanner in this image);
+    # the DB must land in the host-mounted cache dir instead (measured
+    # 2026-12-16: without this the update was a no-op and the mount stayed empty).
+    env:
+      GRYPE_DB_CACHE_DIR: '{container_path}'
     command:
     - grype
     - db
@@ -51,15 +56,19 @@ scan_profiles:
       intensity: low
     env:
       GRYPE_EXTRA_ARGS: "--severity critical,high"
+      GRYPE_DB_CACHE_DIR: /app/scanner/plugins/anchore/data
   standard:
     timeout: 180
     env:
       GRYPE_EXTRA_ARGS: "--severity critical,high,medium"
+      GRYPE_DB_CACHE_DIR: /app/scanner/plugins/anchore/data
   deep:
     timeout: 300
     hints:
       depth: deep
       intensity: high
+    env:
+      GRYPE_DB_CACHE_DIR: /app/scanner/plugins/anchore/data
 exit_codes:
   binary: grype
   codes:
