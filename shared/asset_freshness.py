@@ -23,7 +23,11 @@ def get_asset_last_updated(path: str) -> Optional[Dict[str, Any]]:
         if asset_path.is_file():
             mtime = asset_path.stat().st_mtime
         elif asset_path.is_dir():
-            # Find newest file in directory (recursive)
+            # Find newest file in directory (recursive). rglob silently skips
+            # directories it cannot read (e.g. a 0700 grype schema dir created
+            # by the update job), so also consider the directory's own mtime —
+            # it changes whenever entries are added or removed (e.g. when a new
+            # schema dir appears), keeping the age honest.
             newest_mtime = 0
             try:
                 for file_path in asset_path.rglob("*"):
@@ -31,7 +35,7 @@ def get_asset_last_updated(path: str) -> Optional[Dict[str, Any]]:
                         file_mtime = file_path.stat().st_mtime
                         if file_mtime > newest_mtime:
                             newest_mtime = file_mtime
-                mtime = newest_mtime if newest_mtime > 0 else asset_path.stat().st_mtime
+                mtime = max(newest_mtime, asset_path.stat().st_mtime)
             except (PermissionError, OSError) as e:
                 raise ValueError(f"Cannot read asset files in {asset_path}: {e}")
         else:
