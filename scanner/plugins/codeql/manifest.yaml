@@ -67,14 +67,23 @@ install:
 worker_result_collection:
   exclude_dir_names:
     - codeql-database
+# JAVA_TOOL_OPTIONS caps the CodeQL JVM heap below the scan container's
+# 8g memory_limit (container_spec.py). Verified: the bundled JRE prints
+# "Picked up JAVA_TOOL_OPTIONS" and no launcher -Xmx overrides it. Without an
+# explicit cap the default heap (~1/4 of the cgroup limit) OOMed on large JS
+# repos during dataflow evaluation ("No reports were generated").
 scan_profiles:
   quick:
     timeout: 180
     hints:
       depth: shallow
       intensity: low
+    env:
+      JAVA_TOOL_OPTIONS: "-Xmx6g"
   standard:
     timeout: 240
+    env:
+      JAVA_TOOL_OPTIONS: "-Xmx6g"
   deep:
     timeout: 600
     hints:
@@ -82,6 +91,7 @@ scan_profiles:
       intensity: high
     env:
       CODEQL_PACK_DOWNLOAD_TIMEOUT: "720"
+      JAVA_TOOL_OPTIONS: "-Xmx6g"
 exit_codes:
   binary: codeql
   codes:

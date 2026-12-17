@@ -327,7 +327,11 @@ class ContainerSpec:
             read_only=container_read_only,
             tmpfs=tmpfs_config,
             cpu_limit="2000m",  # 2 CPU cores
-            memory_limit="4g",  # 4GB RAM
+            # 8GB: CodeQL dataflow evaluation OOMed ("Java heap space" while
+            # evaluating HOP constructs) on large JS repos at the old 4g cap.
+            # The bundled JVM sizes its default heap from the cgroup limit;
+            # codeql manifest profiles cap it explicitly via JAVA_TOOL_OPTIONS.
+            memory_limit="8g",  # 8GB RAM
             labels={
                 "simpleseccheck.scan_id": scan_id,
                 "simpleseccheck.scan_type": scan_type,
@@ -378,18 +382,32 @@ class ContainerSpec:
             
             if not os.path.isabs(host_project_root):
                 host_project_root = os.path.abspath(host_project_root)
-            
+
+            # Existence checks MUST use a path visible inside the worker container:
+            # the repo is bind-mounted at /project (ro) while host-side paths like
+            # /home/.../scanner/plugins are invisible from here. Checking the host
+            # path directly returned False for every asset, and the makedirs
+            # fallback then failed with EACCES on '/home/docker' — skipping ALL
+            # asset mounts so scan containers never saw the shared caches
+            # ("Database not found" on every OWASP scan). The Docker daemon
+            # resolves bind sources on the host, so volumes still use asset_host_path.
+            visible_root = os.environ.get("PROJECT_MOUNT_PATH", "/project")
+            if not os.path.isdir(visible_root):
+                visible_root = None
+
             for asset_volume in asset_volumes:
                 host_subpath = asset_volume.get("host_subpath")
                 container_path = asset_volume.get("container_path")
                 if host_subpath and container_path:
                     asset_host_path = os.path.join(host_project_root, host_subpath)
-                    # Create missing host dirs so shared vuln DBs persist across ephemeral scans.
-                    if not os.path.exists(asset_host_path):
+                    check_path = os.path.join(visible_root, host_subpath) if visible_root else asset_host_path
+                    # Create missing dirs (only possible in legacy mode where the
+                    # host path is visible here) so shared vuln DBs persist.
+                    if not os.path.exists(check_path):
                         try:
                             # Config assets may be files; only mkdir for directory-style data caches.
-                            if asset_host_path.endswith((".yaml", ".yml", ".json", ".toml", ".conf")):
-                                parent = os.path.dirname(asset_host_path)
+                            if check_path.endswith((".yaml", ".yml", ".json", ".toml", ".conf")):
+                                parent = os.path.dirname(check_path)
                                 if parent:
                                     os.makedirs(parent, exist_ok=True)
                                 import logging
@@ -397,16 +415,16 @@ class ContainerSpec:
                                     "Asset file missing on host (skip mount): %s", asset_host_path
                                 )
                                 continue
-                            os.makedirs(asset_host_path, exist_ok=True)
+                            os.makedirs(check_path, exist_ok=True)
                             import logging
                             logging.getLogger(__name__).info(
-                                "Created scanner asset cache dir on host: %s", asset_host_path
+                                "Created scanner asset cache dir: %s", check_path
                             )
                         except OSError as e:
                             import logging
                             logging.getLogger(__name__).warning(
                                 "Could not create asset path %s: %s — skipping mount",
-                                asset_host_path,
+                                check_path,
                                 e,
                             )
                             continue
@@ -414,7 +432,7 @@ class ContainerSpec:
                     # Docker limitation: Cannot mount a file if the path already exists in the image
                     # If the file exists in the image, we need to mount the parent directory instead
                     # This allows the file to be accessible while respecting Docker's mount constraints
-                    if os.path.isfile(asset_host_path):
+                    if os.path.isfile(check_path):
                         # For files that might exist in the image, mount the parent directory
                         # This ensures the file is accessible even if it exists in the image
                         parent_dir = os.path.dirname(asset_host_path)
