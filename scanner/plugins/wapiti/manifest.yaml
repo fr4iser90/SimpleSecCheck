@@ -19,13 +19,12 @@ checkpoint:
 homepage: https://wapiti-scanner.github.io/
 documentation: https://wapiti-scanner.github.io/documentation/
 install:
-# wapiti_arsenic >=28.5: 28.2 pinned structlog>=24,<25, which fought
-# semgrep's structlog~=26.1 requirement and broke every semgrep scan (exit 2).
-# 28.5 dropped the structlog pin entirely; wapiti starts fine on structlog 26.1.
+# NOTE: wapiti3 3.2.x hard-pins wapiti-arsenic==28.2 (structlog>=24,<25) and
+# 3.3.x needs Python >=3.12 — the semgrep manifest therefore pins
+# semgrep<1.184 (no structlog requirement). Keep both sides consistent.
 - - pip3
   - install
   - wapiti3
-  - "wapiti_arsenic>=28.5"
 - - pip3
   - install
   - --force-reinstall
